@@ -4,11 +4,11 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
-import android.media.ToneGenerator
+import android.media.SoundPool
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -28,7 +28,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,13 +38,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
@@ -86,8 +86,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
@@ -98,53 +103,6 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
-
-/* ───────────────────────────── Luxury palettes ───────────────────────────── */
-
-private class Palette(
-    val name: String,
-    val light: Boolean,
-    val bgTop: Color,
-    val bgBottom: Color,
-    val panel: Color,
-    val ink: Color,
-    val muted: Color,
-    val goldLight: Color,
-    val goldDark: Color,
-    val good: Color,
-    val onGold: Color
-) {
-    val accent: Color get() = if (light) goldDark else goldLight
-    val hairline: Color get() = accent.copy(alpha = 0.30f)
-    val goldBrush: Brush get() = Brush.horizontalGradient(listOf(goldLight, goldDark))
-}
-
-private val palettes = listOf(
-    // Black & 24k gold
-    Palette(
-        name = "Noir & Gold", light = false,
-        bgTop = Color(0xFF151518), bgBottom = Color(0xFF050506), panel = Color(0xFF18181C),
-        ink = Color(0xFFF6EFDD), muted = Color(0xFF9C9585),
-        goldLight = Color(0xFFF2D98B), goldDark = Color(0xFFB8892B),
-        good = Color(0xFF7ED3A0), onGold = Color(0xFF1A1405)
-    ),
-    // Deep navy & platinum
-    Palette(
-        name = "Midnight Sapphire", light = false,
-        bgTop = Color(0xFF12203D), bgBottom = Color(0xFF060C1B), panel = Color(0xFF14233F),
-        ink = Color(0xFFEAF0FA), muted = Color(0xFF8E9BB5),
-        goldLight = Color(0xFFEFF3FB), goldDark = Color(0xFF9FB1D1),
-        good = Color(0xFF7FD6C2), onGold = Color(0xFF0B1426)
-    ),
-    // Light champagne & antique gold
-    Palette(
-        name = "Champagne Ivory", light = true,
-        bgTop = Color(0xFFFCF8EE), bgBottom = Color(0xFFEFE4CF), panel = Color(0xFFFFFDF8),
-        ink = Color(0xFF2E2418), muted = Color(0xFF8A7B66),
-        goldLight = Color(0xFFD9B66A), goldDark = Color(0xFF9C7425),
-        good = Color(0xFF5E8B62), onGold = Color(0xFFFFFFFF)
-    )
-)
 
 /* ───────────────────────────── Activity ───────────────────────────── */
 
@@ -172,6 +130,29 @@ private class PracticeState {
 
 private data class Pitch(val note: String, val hz: Double, val cents: Int)
 
+/** Real wooden-metronome "tick" and "tock" samples (res/raw), played with a low-latency SoundPool. */
+private class ClickSounds(context: Context) {
+    private val pool: SoundPool = SoundPool.Builder()
+        .setMaxStreams(4)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+        )
+        .build()
+    private val tick = pool.load(context, R.raw.metro_tick, 1)
+    private val tock = pool.load(context, R.raw.metro_tock, 1)
+
+    fun play(accent: Boolean) {
+        pool.play(if (accent) tock else tick, 1f, 1f, 1, 0, 1f)
+    }
+
+    fun release() {
+        pool.release()
+    }
+}
+
 /* ───────────────────────────── App shell ───────────────────────────── */
 
 @Composable
@@ -183,14 +164,48 @@ private fun NightTunerApp() {
     var page by remember { mutableIntStateOf(0) }
     val metronome = remember { MetronomeState() }
     val practice = remember { PracticeState() }
+    val clicks = remember { ClickSounds(context.applicationContext) }
+    val recorder = remember { RecorderEngine(context.applicationContext) }
+    val recordStore = remember { RecordStore(context.applicationContext) }
+    val musicStore = remember { MusicStore(context.applicationContext) }
+    val player = remember { AudioPlayer() }
     val p = palettes[themeIndex]
 
-    // Metronome and practice timer keep running while you switch tabs.
-    MetronomeEngine(metronome)
+    DisposableEffect(Unit) {
+        val lifecycle = (context as? ComponentActivity)?.lifecycle
+        val observer = object : LifecycleEventObserver {
+            override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
+                if (event == Lifecycle.Event.ON_STOP) recorder.pause()
+            }
+        }
+        lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycle?.removeObserver(observer)
+            recorder.abort()
+            player.stop()
+            clicks.release()
+        }
+    }
+
+    // Metronome, practice timer, recorder and player keep running while you switch tabs.
+    MetronomeEngine(metronome, clicks)
     LaunchedEffect(practice.active) {
         while (practice.active) {
             delay(1000)
             practice.seconds++
+        }
+    }
+    LaunchedEffect(recorder.state) {
+        view.keepScreenOn = recorder.state == RecState.RECORDING
+        while (recorder.state != RecState.IDLE) {
+            recorder.tick()
+            delay(70)
+        }
+    }
+    LaunchedEffect(player.isPlaying) {
+        while (player.isPlaying) {
+            player.tick()
+            delay(250)
         }
     }
 
@@ -225,8 +240,11 @@ private fun NightTunerApp() {
                     Box(Modifier.weight(1f)) {
                         Crossfade(targetState = page, animationSpec = tween(250), label = "page") { target ->
                             when (target) {
-                                0 -> TunerScreen(p)
+                                0 -> TunerScreen(p, recorder.state != RecState.IDLE)
                                 1 -> MetronomeScreen(p, metronome)
+                                2 -> ChordsScreen(p)
+                                3 -> MusicScreen(p, musicStore)
+                                4 -> RecordScreen(p, recorder, recordStore, player)
                                 else -> PracticeScreen(p, practice)
                             }
                         }
@@ -281,13 +299,16 @@ private fun Header(p: Palette, themeIndex: Int, onTheme: (Int) -> Unit) {
 private fun BottomNav(p: Palette, page: Int, onSelect: (Int) -> Unit) {
     val items: List<Pair<String, ImageVector>> = listOf(
         "TUNER" to Icons.Rounded.GraphicEq,
-        "METRONOME" to Icons.Rounded.MusicNote,
+        "METRO" to Icons.Rounded.MusicNote,
+        "CHORDS" to Icons.Rounded.LibraryMusic,
+        "MUSIC" to Icons.Rounded.PhotoLibrary,
+        "RECORD" to Icons.Rounded.Mic,
         "PRACTICE" to Icons.Rounded.Timer
     )
     val outer = RoundedCornerShape(24.dp)
     val inner = RoundedCornerShape(18.dp)
     Row(
-        Modifier.fillMaxWidth().clip(outer).background(p.panel).border(1.dp, p.hairline, outer).padding(6.dp)
+        Modifier.fillMaxWidth().clip(outer).background(p.panel).border(1.dp, p.hairline, outer).padding(5.dp)
     ) {
         items.forEachIndexed { i, item ->
             val selected = page == i
@@ -295,72 +316,25 @@ private fun BottomNav(p: Palette, page: Int, onSelect: (Int) -> Unit) {
                 Modifier.weight(1f).clip(inner)
                     .then(if (selected) Modifier.background(p.goldBrush) else Modifier)
                     .clickable { onSelect(i) }
-                    .padding(vertical = 10.dp),
+                    .padding(vertical = 9.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(item.second, contentDescription = null, tint = if (selected) p.onGold else p.muted, modifier = Modifier.size(22.dp))
+                Icon(item.second, contentDescription = null, tint = if (selected) p.onGold else p.muted, modifier = Modifier.size(21.dp))
                 Spacer(Modifier.height(3.dp))
                 Text(
                     item.first, color = if (selected) p.onGold else p.muted,
-                    fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp
+                    fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp,
+                    maxLines = 1, softWrap = false
                 )
             }
         }
     }
 }
 
-/* ───────────────────────────── Reusable pieces ───────────────────────────── */
-
-@Composable
-private fun Panel(p: Palette, title: String, content: @Composable ColumnScope.() -> Unit) {
-    val shape = RoundedCornerShape(28.dp)
-    Column(
-        Modifier.fillMaxSize().clip(shape).background(p.panel).border(1.dp, p.hairline, shape)
-            .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 20.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(18.dp).height(1.dp).background(p.accent))
-            Spacer(Modifier.width(8.dp))
-            Text(title, color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-            Spacer(Modifier.width(8.dp))
-            Box(Modifier.weight(1f).height(1.dp).background(p.hairline))
-        }
-        Spacer(Modifier.height(14.dp))
-        content()
-    }
-}
-
-@Composable
-private fun GoldButton(p: Palette, text: String, filled: Boolean = true, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(18.dp)
-    Box(
-        Modifier.fillMaxWidth().clip(shape)
-            .then(if (filled) Modifier.background(p.goldBrush) else Modifier.border(1.dp, p.accent, shape))
-            .clickable(onClick = onClick)
-            .padding(vertical = 16.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text, color = if (filled) p.onGold else p.accent,
-            fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp
-        )
-    }
-}
-
-@Composable
-private fun RoundStepButton(p: Palette, label: String, onClick: () -> Unit) {
-    Box(
-        Modifier.size(48.dp).clip(CircleShape).border(1.dp, p.hairline, CircleShape).clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(label, color = p.accent, fontSize = 24.sp)
-    }
-}
-
 /* ───────────────────────────── Tuner ───────────────────────────── */
 
 @Composable
-private fun TunerScreen(p: Palette) {
+private fun TunerScreen(p: Palette, micBusy: Boolean) {
     val context = LocalContext.current
     val view = LocalView.current
     var pitch by remember { mutableStateOf<Pitch?>(null) }
@@ -540,6 +514,8 @@ private fun TunerScreen(p: Palette) {
         GoldButton(p, if (listening) "STOP LISTENING" else "START TUNING", filled = !listening) {
             if (listening) {
                 listening = false
+            } else if (micBusy) {
+                error = "Stop the recording first — the microphone is in use."
             } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 error = ""
                 listening = true
@@ -549,7 +525,7 @@ private fun TunerScreen(p: Palette) {
         }
         if (error.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
-            Text(error, color = Color(0xFFE57373), fontSize = 11.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+            Text(error, color = RecordRed, fontSize = 11.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
         }
         Spacer(Modifier.height(10.dp))
         Text(
@@ -632,33 +608,25 @@ private fun detectPitch(x: DoubleArray, sampleRate: Int): Double {
 /* ───────────────────────────── Metronome ───────────────────────────── */
 
 @Composable
-private fun MetronomeEngine(m: MetronomeState) {
+private fun MetronomeEngine(m: MetronomeState, clicks: ClickSounds) {
     LaunchedEffect(m.running) {
         if (!m.running) {
             m.beat = 0
             return@LaunchedEffect
         }
-        val tone = try {
-            ToneGenerator(AudioManager.STREAM_MUSIC, 85)
-        } catch (e: RuntimeException) {
-            m.running = false
-            return@LaunchedEffect
-        }
-        try {
+        withContext(Dispatchers.Default) {
             var index = 0
             var next = System.nanoTime()
             while (isActive) {
                 val bar = m.beatsPerBar
                 val b = index % bar
                 m.beat = b
-                tone.startTone(if (b == 0) ToneGenerator.TONE_PROP_BEEP2 else ToneGenerator.TONE_PROP_BEEP, 70)
+                clicks.play(b == 0)
                 index = b + 1
                 next += 60_000_000_000L / m.bpm
                 val wait = (next - System.nanoTime()) / 1_000_000L
                 if (wait < -250L) next = System.nanoTime() else if (wait > 0L) delay(wait)
             }
-        } finally {
-            tone.release()
         }
     }
 }

@@ -1,30 +1,22 @@
-# NIGHT TUNER — Luxury Edition
+# NIGHT TUNER — tuner-v-2
 
-An offline-first Android guitar tuner, metronome and practice timer with a black-and-gold luxury design.
+Black-and-gold luxury guitar companion for Android.
 
-## Features
-- Chromatic pitch detection (YIN algorithm — stable on low guitar strings)
-- Note, frequency, cents deviation, tighten/loosen guidance, and a highlighted standard-string row (E2 A2 D3 G3 B3 E4)
-- Metronome 30–250 BPM with tempo names (Largo … Presto), ± buttons, 2/4 · 3/4 · 4/4 · 6/4
-- Practice timer with a golden progress ring; metronome and timer keep running when you switch tabs
-- Three luxury themes: Noir & Gold, Midnight Sapphire, Champagne Ivory (choice is remembered)
-- Custom gold tuning-fork launcher icon, edge-to-edge display
-- No internet permission — only the microphone
+## What's inside
+- **Tuner** — chromatic tuner (YIN pitch detection), swinging needle, standard-string row
+- **Metro** — metronome with real wooden tick/tock sounds, 30–250 BPM, 2/4 · 3/4 · 4/4 · 6/4
+- **Chords** — chord library: 25 chord types × 12 roots, each with 3–4 voicings; finger numbers, barres, open/muted strings, notes, how-to-play
+- **Music** — your own sheet-music library: categories, photos of tabs/chords/notes (camera or phone files), names, zoomable viewer
+- **Record** — record in M4A (AAC), WAV (lossless), OGG (Opus) or 3GP (AMR-WB) at Low/Medium/High/Studio quality; title, album name, cover art; keep in-app, share, or save to a file
+- **Practice** — practice timer with golden progress ring
+- Three luxury themes (Noir & Gold, Midnight Sapphire, Champagne Ivory)
 
-## Get the APK
+## Get the APK (GitHub, no installation needed)
+1. Upload this whole folder to a GitHub repository (including the `.github` folder).
+2. **Actions ▸ Build Android APK ▸ Run workflow**.
+3. Download the `tuner-v-2` artifact, unzip, install `tuner-v-2.apk`.
 
-### Option A — GitHub (no installation needed)
-1. Create a new repository on github.com and upload this whole folder.
-2. Open the **Actions** tab → **Build Android APK** → **Run workflow**.
-3. When it finishes (about 5 minutes) download `NightTuner-debug-apk` from the run page, unzip it, and install `app-debug.apk` on your phone.
+The project ships with a fixed signing key (`app/debug.keystore`), so future builds install as updates.
+If an older build (signed with a different key) is installed, uninstall it once first.
 
-### Option B — Android Studio
-Open the folder in Android Studio (Ladybug or newer), let Gradle sync, then **Build ▸ Build APK(s)**.
-The APK appears in `app/build/outputs/apk/debug/`.
-
-### Option C — Command line
-```
-./gradlew assembleDebug
-```
-
-Requirements: JDK 17, Android SDK 35. Minimum Android version: 8.0 (API 26).
+Requirements: JDK 17, Android SDK 35. Minimum Android: 8.0 (API 26).
